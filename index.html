@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arena Mayhem</title>
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1c2b; touch-action: none; }
+#canvas { display: block; }
+#canvas:focus { outline: none; }
+#cover {
+	position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 3.2vh;
+	background: linear-gradient(#3a4a78, #6d6590 55%, #1b1c2b 55.2%); color: #f6ecd9; transition: opacity .35s;
+	font-family: Bahnschrift, "DIN Condensed", "Roboto Condensed", "Arial Narrow", sans-serif; font-stretch: condensed; text-align: center;
+}
+#cover.gone { opacity: 0; pointer-events: none; }
+h1 { margin: 0; font-size: min(17vh, 15vw); line-height: .86; font-weight: 800; transform: skewX(-12deg); text-shadow: 0 .05em 0 #1b1c2b; }
+h1 span { display: block; color: #f2b53c; font-size: 1.4em; }
+#track { width: min(560px, 76vw); height: 26px; background: #1b1c2b; border: 5px solid #1b1c2b; transform: skewX(-12deg); }
+#bar { width: 0; height: 100%; background: #f2b53c; }
+#note { min-height: 1.4em; font-size: 20px; color: #c9c4d6; max-width: 80vw; }
+#start { display: none; flex-direction: column; align-items: center; gap: 16px; }
+button { font: inherit; cursor: pointer; border: 0; }
+#play { font-size: 46px; font-weight: 800; color: #1b1c2b; background: #f2b53c; border: 5px solid #1b1c2b; padding: 8px 74px; transform: skewX(-12deg); }
+#play:hover, #play:focus-visible { background: #f6ecd9; outline: none; }
+#window { font-size: 20px; color: #f6ecd9; background: none; text-decoration: underline; text-underline-offset: 4px; }
+</style>
+<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+<script>
+// --- What the engine asks of the graphics card ---------------------------------------
+// Browsers prepare each shader the first time it is used, which takes seconds. The engine
+// orders many that this game never draws with. Checked with Godot 4.8: with another version
+// that writes its shaders differently, nothing here matches and everything still works.
+(() => {
+	const gl = WebGL2RenderingContext.prototype;
+	const { shaderSource, enable, disable, getParameter } = gl;
+	// Nothing in the browser version is lit by the engine, see vfx/arena_light.gdshaderinc.
+	// Each shader comes twice, once with these switches and once without: made the same, the
+	// second one is free.
+	const UNUSED = ["LIGHTMAP", "LIGHT_DIRECTIONAL", "LIGHT_OMNI", "LIGHT_SPOT", "LIGHT_AREA", "REFLECTION_PROBE", "FOG"];
+	const switches = UNUSED.map((name) => `#define DISABLE_${name}\n`).join("");
+	const VERSION = "#version 300 es\n";
+	gl.shaderSource = function (shader, source) {
+		if (source.startsWith(VERSION) && source.includes("#define MAX_FORWARD_LIGHTS")) {
+			if (source.includes("#define MODE_RENDER_DEPTH")) {
+				// Only shadows and the depth pass use these, and there are none.
+				source = this.getShaderParameter(shader, this.SHADER_TYPE) === this.VERTEX_SHADER
+					? VERSION + "void main() { gl_Position = vec4(0.0); }" : VERSION + "void main() {}";
+			} else if (source.includes("#define BASE_PASS")) {
+				source = source.replace(/#define (DISABLE_\w+|USE_RADIANCE_MAP)\n/g, "");
+				source = source.replace(VERSION, VERSION + switches + (source.includes("#define MODE_UNSHADED") ? "" : "#define MODE_UNSHADED\n"));
+			}
+		}
+		shaderSource.call(this, shader, source);
+	};
+	// Asked once per picture, and the browser waits up to 15 ms for the graphics card to answer.
+	const SCISSOR_TEST = 0x0c11;
+	gl.enable = function (what) {
+		if (what === SCISSOR_TEST) this.isCutting = true;
+		enable.call(this, what);
+	};
+	gl.disable = function (what) {
+		if (what === SCISSOR_TEST) this.isCutting = false;
+		disable.call(this, what);
+	};
+	gl.getParameter = function (what) {
+		return what === SCISSOR_TEST ? this.isCutting === true : getParameter.call(this, what);
+	};
+})();
+</script>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="cover">
+	<h1>ARENA<span>MAYHEM</span></h1>
+	<div id="track"><div id="bar"></div></div>
+	<div id="start"><button id="play">PLAY</button><button id="window">or stay in this window</button></div>
+	<div id="note">Downloading the game</div>
+</div>
+<noscript>This game needs JavaScript.</noscript>
+<script src="index.js"></script>
+<script>
+const canvas = document.getElementById("canvas");
+const cover = document.getElementById("cover");
+const note = document.getElementById("note");
+const DOWNLOAD = 0.55; // of the bar
+let isGuarding = false;
+
+function fill(ratio) {
+	document.getElementById("bar").style.width = `${Math.round(ratio * 100)}%`;
+}
+
+function fail(reason) {
+	console.error(reason);
+	document.getElementById("track").style.display = "none";
+	note.textContent = `The game could not start. ${reason instanceof Error ? reason.message : reason}`;
+}
+
+// What the game says, see core/browser.gd.
+window.arenaPage = {
+	progress(ratio) {
+		fill(DOWNLOAD + (1 - DOWNLOAD) * ratio);
+		if (ratio < 1) {
+			note.textContent = "Winding up the toys. Only the first visit takes this long";
+			return;
+		}
+		document.getElementById("track").style.display = "none";
+		document.getElementById("start").style.display = "flex";
+		note.textContent = "Keyboard and mouse, or a gamepad: press one of its buttons";
+		document.getElementById("play").focus();
+	},
+	guard(on) {
+		isGuarding = on;
+	},
+};
+
+function play(isFull) {
+	cover.classList.add("gone");
+	canvas.focus();
+	if (isFull && canvas.requestFullscreen) canvas.requestFullscreen().catch(() => {});
+}
+document.getElementById("play").addEventListener("click", () => play(true));
+document.getElementById("window").addEventListener("click", () => play(false));
+
+// Jumping with Ctrl must not save the page or close the tab. Only full screen lets a page
+// keep all of its keys, elsewhere the browser at least asks.
+addEventListener("keydown", (event) => {
+	if (event.ctrlKey && event.code !== "KeyV" && cover.classList.contains("gone")) event.preventDefault();
+}, true);
+addEventListener("beforeunload", (event) => {
+	if (isGuarding) event.preventDefault();
+});
+document.addEventListener("fullscreenchange", () => {
+	if (document.fullscreenElement && navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => {});
+});
+
+const missing = Engine.getMissingFeatures({ threads: false });
+if (missing.length > 0) {
+	fail(`This browser lacks: ${missing.join(", ")}`);
+} else {
+	new Engine({"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":18037724,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4}).startGame({
+		onProgress(current, total) {
+			if (total > 0) fill(DOWNLOAD * current / total);
+		},
+	}).catch(fail);
+}
+</script>
+</body>
+</html>
+
